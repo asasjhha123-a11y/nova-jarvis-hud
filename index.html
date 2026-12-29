@@ -1,0 +1,1245 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<title>NOVA JARVIS AR HUD</title>
+<style>
+  :root {
+    --cyan: #38f2ff;
+    --blue: #0095ff;
+    --amber: #ffb838;
+    --red: #ff4f5e;
+    --green: #42ff9b;
+    --bg: #020810;
+    --glass: rgba(3, 18, 32, 0.56);
+    --line: rgba(56, 242, 255, 0.42);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: #e8fbff;
+    font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+  }
+  #stage {
+    position: fixed; inset: 0; overflow: hidden; background: #000;
+  }
+  video#cam {
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+    transform-origin: center center;
+    opacity: 0; transition: opacity 0.3s ease;
+  }
+  video#cam.active { opacity: 1; }
+  canvas#spatialCanvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
+    opacity: 0; transition: opacity 0.25s ease;
+  }
+  canvas#spatialCanvas.on { opacity: 1; }
+  /* AI overlays */
+  #aiStatus {
+    position: absolute; right: 12px; top: calc(max(12px, env(safe-area-inset-top)) + 114px);
+    max-width: 190px; font-size: 11px; line-height: 1.4; display: none;
+  }
+  #aiStatus.on { display: block; }
+  #aiAnswer {
+    position: absolute; left: 50%; bottom: calc(max(12px, env(safe-area-inset-bottom)) + 104px);
+    transform: translateX(-50%); width: min(92vw, 420px);
+    background: rgba(2, 18, 34, 0.88); border: 1px solid var(--cyan);
+    border-radius: 12px; padding: 10px 12px; font-size: 12px; line-height: 1.5;
+    color: #eaffff; display: none; pointer-events: auto;
+    box-shadow: 0 0 24px rgba(56,242,255,0.28);
+  }
+  #aiAnswer.on { display: block; }
+  #aiAnswer .ah { display: flex; justify-content: space-between; align-items: center; color: var(--amber); font-weight: 700; margin-bottom: 4px; font-size: 11px; }
+  #aiAnswer .ax { color: var(--red); cursor: pointer; font-weight: 800; padding: 0 4px; }
+  #pinchCursor {
+    position: fixed; width: 22px; height: 22px; border-radius: 50%;
+    border: 2px solid var(--amber); background: rgba(255,184,56,0.22);
+    transform: translate(-50%, -50%); pointer-events: none; z-index: 25;
+    display: none; box-shadow: 0 0 14px var(--amber);
+  }
+  #pinchCursor.pinch { background: rgba(66,255,155,0.75); border-color: var(--green); transform: translate(-50%, -50%) scale(0.75); }
+  canvas#aiCanvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
+  }
+  /* Filter modes */
+  #stage.f-normal video#cam { filter: contrast(1.06) saturate(1.08); }
+  #stage.f-nv video#cam { filter: brightness(1.35) contrast(1.6) grayscale(1) sepia(1) hue-rotate(85deg) saturate(3.2); }
+  #stage.f-thermal video#cam { filter: contrast(1.85) brightness(1.05) sepia(1) hue-rotate(-32deg) saturate(4.5); }
+  #stage.f-ir video#cam { filter: brightness(1.4) contrast(2.1) saturate(2.5) hue-rotate(250deg); }
+
+  /* Subtle scanline + vignette */
+  .vignette {
+    position: fixed; inset: 0; pointer-events: none;
+    background:
+      radial-gradient(circle at center, transparent 48%, rgba(0, 10, 22, 0.62) 100%),
+      repeating-linear-gradient(to bottom, rgba(56,242,255,0.03) 0px, rgba(56,242,255,0.03) 1px, transparent 2px, transparent 4px);
+  }
+
+  /* Stereo VR split mode */
+  body.vr-sbs #stage,
+  body.vr-sbs #hudLayer,
+  body.vr-sbs .vignette,
+  body.vr-sbs #vrRightEye {
+    display: none;
+  }
+  body.vr-sbs #vrStereo {
+    display: flex !important;
+  }
+  #vrStereo {
+    display: none;
+    position: fixed; inset: 0; background: #000; z-index: 30;
+    align-items: center; justify-content: center; overflow: hidden;
+  }
+  .vr-eye {
+    position: relative; width: 50%; height: 100%; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    background: #000;
+  }
+  .vr-eye + .vr-eye {
+    border-left: 1px solid rgba(56,242,255,0.22);
+  }
+  .vr-eye canvas {
+    width: 100%; height: 100%; object-fit: cover;
+    border-radius: 18px;
+  }
+  #vrControls {
+    position: fixed; bottom: max(10px, env(safe-area-inset-bottom)); left: 50%;
+    transform: translateX(-50%); z-index: 35;
+    display: none; align-items: center; gap: 8px; flex-wrap: nowrap;
+    background: rgba(2,14,26,0.88); border: 1px solid var(--line);
+    border-radius: 999px; padding: 6px 12px;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    max-width: 96vw; overflow-x: auto;
+  }
+  body.vr-sbs #vrControls { display: flex !important; }
+  #vrControls label {
+    display: flex; align-items: center; gap: 4px; font-size: 11px; color: #bdf7ff; white-space: nowrap;
+  }
+  #vrControls input[type=range] {
+    width: 68px; accent-color: var(--cyan);
+  }
+  #rightEyeClone { display: none !important; }
+
+  /* HUD Layer */
+  #hudLayer {
+    position: fixed; inset: 0; pointer-events: none;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  .top-bar {
+    position: absolute; top: max(12px, env(safe-area-inset-top)); left: 12px; right: 12px;
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+  }
+  .chip {
+    background: var(--glass); border: 1px solid var(--line); border-radius: 10px;
+    padding: 7px 10px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 0 18px rgba(56, 242, 255, 0.14);
+    font-variant-numeric: tabular-nums;
+  }
+  .clock {
+    font-size: 20px; font-weight: 700; letter-spacing: 0.04em; color: var(--cyan);
+    text-shadow: 0 0 10px rgba(56,242,255,0.65); line-height: 1.1;
+  }
+  .sub {
+    font-size: 11px; color: rgba(210, 247, 255, 0.78); margin-top: 2px;
+  }
+  .telemetry {
+    text-align: right; font-size: 11px; line-height: 1.45; color: #bdf7ff;
+  }
+  .telemetry b { color: var(--cyan); }
+  .dot-live {
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--green); margin-right: 4px; box-shadow: 0 0 8px var(--green);
+    animation: pulse 1.2s infinite;
+  }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  /* Compass strip */
+  .compass-wrap {
+    position: absolute; top: max(12px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+    width: min(190px, 44vw); height: 26px; overflow: hidden;
+    background: rgba(2,16,30,0.52); border: 1px solid var(--line); border-radius: 999px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .compass-val { font-size: 12px; font-weight: 700; color: var(--cyan); letter-spacing: 0.08em; }
+
+  /* Floating Arc Reticle */
+  #reticle {
+    position: absolute; left: 50%; top: 50%; width: 170px; height: 170px;
+    transform: translate(-50%, -50%); pointer-events: none;
+    transition: transform 0.05s linear;
+  }
+  .ring {
+    position: absolute; inset: 0; border-radius: 50%;
+    border: 1.5px solid rgba(56, 242, 255, 0.55);
+  }
+  .ring.r1 {
+    border-style: dashed; border-color: rgba(56, 242, 255, 0.5);
+    animation: spin 16s linear infinite;
+  }
+  .ring.r2 {
+    inset: 16px; border: 2px solid transparent;
+    border-top-color: var(--cyan); border-bottom-color: var(--cyan);
+    animation: spinRev 7s linear infinite;
+    box-shadow: 0 0 14px rgba(56,242,255,0.28);
+  }
+  .ring.r3 {
+    inset: 38px; border: 1px solid rgba(255, 184, 56, 0.55);
+    border-left-color: transparent; border-right-color: transparent;
+    animation: spin 5s linear infinite;
+  }
+  .cross-h, .cross-v {
+    position: absolute; background: rgba(56,242,255,0.85);
+  }
+  .cross-h { top: 50%; left: 50%; width: 22px; height: 1.5px; transform: translate(-50%,-50%); }
+  .cross-v { top: 50%; left: 50%; width: 1.5px; height: 22px; transform: translate(-50%,-50%); }
+  .center-dot {
+    position: absolute; top: 50%; left: 50%; width: 5px; height: 5px; border-radius: 50%;
+    background: var(--amber); transform: translate(-50%,-50%);
+    box-shadow: 0 0 10px var(--amber);
+  }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  @keyframes spinRev { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
+
+  /* Pitch horizon line */
+  #horizon {
+    position: absolute; left: 50%; top: 50%; width: 230px; height: 2px;
+    margin-left: -115px; margin-top: -1px; pointer-events: none;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  #horizon span { width: 58px; height: 1.5px; background: rgba(56,242,255,0.65); box-shadow: 0 0 6px var(--cyan); }
+
+  /* Spatial pinned notes */
+  .pin {
+    position: absolute; left: 50%; top: 50%;
+    min-width: 132px; max-width: 190px;
+    background: rgba(4, 24, 42, 0.78);
+    border: 1px solid var(--cyan); border-left: 3px solid var(--amber);
+    border-radius: 8px; padding: 7px 9px;
+    font-size: 12px; color: #eaffff; pointer-events: auto;
+    box-shadow: 0 0 16px rgba(56,242,255,0.22);
+    transform: translate(-50%, -50%);
+  }
+  .pin .pin-hd {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 10px; color: var(--amber); margin-bottom: 3px; font-weight: 700;
+  }
+  .pin .pin-del {
+    color: var(--red); cursor: pointer; padding: 0 4px; font-weight: 800;
+  }
+
+  /* Left mini status card */
+  .nova-status {
+    position: absolute; left: 12px; top: calc(max(12px, env(safe-area-inset-top)) + 64px);
+    width: 148px; font-size: 11px; line-height: 1.48;
+  }
+  .nova-status .hdr { color: var(--cyan); font-weight: 700; font-size: 12px; margin-bottom: 3px; }
+  .bar { height: 4px; background: rgba(56,242,255,0.16); border-radius: 99px; overflow: hidden; margin: 3px 0 5px; }
+  .bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--blue), var(--cyan)); }
+
+  /* Stopwatch / Alert chip */
+  #timerBox {
+    position: absolute; right: 12px; top: calc(max(12px, env(safe-area-inset-top)) + 78px);
+    font-size: 12px; font-weight: 700; color: var(--amber); display: none;
+  }
+
+  /* Bottom Controls */
+  .dock {
+    position: absolute; left: 10px; right: 10px; bottom: max(12px, env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; gap: 7px; pointer-events: auto;
+  }
+  .row {
+    display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .row::-webkit-scrollbar { display: none; }
+  button.btn {
+    flex: 0 0 auto; min-height: 40px; padding: 0 12px;
+    background: var(--glass); color: #dcf9ff;
+    border: 1px solid var(--line); border-radius: 10px;
+    font-size: 12px; font-weight: 600; letter-spacing: 0.01em;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    cursor: pointer; transition: transform 0.1s, background 0.15s, border-color 0.15s;
+  }
+  button.btn:active { transform: scale(0.95); }
+  button.btn.on {
+    background: rgba(56, 242, 255, 0.24);
+    border-color: var(--cyan); color: #fff;
+    box-shadow: 0 0 14px rgba(56,242,255,0.38);
+  }
+  button.btn.amber.on {
+    background: rgba(255, 184, 56, 0.24);
+    border-color: var(--amber); color: #fff;
+  }
+
+  /* Start overlay */
+  #boot {
+    position: fixed; inset: 0; z-index: 40;
+    background: radial-gradient(circle at center, #062138 0%, #01060c 72%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 24px; text-align: center; gap: 18px;
+  }
+  #boot.hide { display: none; }
+  .boot-orb {
+    width: 126px; height: 126px; border-radius: 50%; position: relative;
+    display: grid; place-items: center;
+    border: 2px solid var(--cyan);
+    box-shadow: 0 0 40px rgba(56,242,255,0.35), inset 0 0 28px rgba(56,242,255,0.22);
+  }
+  .boot-orb::before {
+    content: ""; position: absolute; inset: 10px; border-radius: 50%;
+    border: 2px dashed rgba(56,242,255,0.65); animation: spin 10s linear infinite;
+  }
+  .boot-orb span { font-size: 20px; font-weight: 800; letter-spacing: 0.14em; color: var(--cyan); }
+  #boot h1 { margin: 0; font-size: 24px; letter-spacing: 0.08em; color: #fff; }
+  #boot p { margin: 0; max-width: 320px; font-size: 13px; line-height: 1.55; color: #a9e3f0; }
+  #startBtn {
+    min-width: 220px; min-height: 50px; border-radius: 999px;
+    border: 1.5px solid var(--cyan); background: rgba(56,242,255,0.18);
+    color: #fff; font-size: 15px; font-weight: 700; letter-spacing: 0.06em;
+    box-shadow: 0 0 26px rgba(56,242,255,0.35); cursor: pointer;
+  }
+  #startBtn:active { transform: scale(0.96); }
+  #bootMsg { font-size: 11px; color: var(--amber); min-height: 16px; }
+
+  /* Pin input modal (no native prompt) */
+  #pinModal {
+    position: fixed; inset: 0; z-index: 50; background: rgba(0,8,16,0.72);
+    display: none; align-items: center; justify-content: center; padding: 20px;
+  }
+  #pinModal.open { display: flex; }
+  .modal-box {
+    width: min(320px, 92vw); background: rgba(4, 22, 38, 0.96);
+    border: 1px solid var(--cyan); border-radius: 14px; padding: 16px;
+    box-shadow: 0 0 30px rgba(56,242,255,0.28);
+  }
+  .modal-box h3 { margin: 0 0 10px; font-size: 15px; color: var(--cyan); }
+  .modal-box input {
+    width: 100%; height: 42px; border-radius: 8px; padding: 0 10px;
+    background: #02101c; border: 1px solid var(--line); color: #fff; font-size: 14px;
+    margin-bottom: 10px; outline: none;
+  }
+  .modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
+  .toast {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -150px);
+    background: rgba(2,18,32,0.88); border: 1px solid var(--cyan); color: #fff;
+    padding: 8px 14px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 60;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div id="stage" class="f-normal">
+  <video id="cam" autoplay playsinline muted></video>
+  <canvas id="spatialCanvas"></canvas>
+  <canvas id="fxCanvas"></canvas>
+  <canvas id="aiCanvas"></canvas>
+</div>
+<div id="pinchCursor"></div>
+<canvas id="rightEyeClone"></canvas>
+<div id="vrStereo">
+  <div class="vr-eye"><canvas id="vrLeft"></canvas></div>
+  <div class="vr-eye"><canvas id="vrRight"></canvas></div>
+</div>
+<div id="vrControls">
+  <label>IPD <input id="vrIpd" type="range" min="-40" max="40" value="0" /></label>
+  <label>배율 <input id="vrScale" type="range" min="65" max="100" value="90" /></label>
+  <button class="btn" id="vrFilterBtn" style="min-height:30px;padding:0 9px;font-size:11px">필터</button>
+  <button class="btn" id="vrSpatialBtn" style="min-height:30px;padding:0 9px;font-size:11px">캐시</button>
+  <button class="btn" id="vrZeroBtn" style="min-height:30px;padding:0 9px;font-size:11px">영점</button>
+  <button class="btn on" id="vrExitBtn" style="min-height:30px;padding:0 9px;font-size:11px">종료</button>
+</div>
+<div class="vignette"></div>
+
+<div id="hudLayer">
+  <div class="top-bar">
+    <div class="chip">
+      <div class="clock" id="clock">00:00:00</div>
+      <div class="sub" id="dateStr">2026-12-29 TUE</div>
+    </div>
+
+    <div class="compass-wrap">
+      <div class="compass-val" id="compassVal">HDG 000° N</div>
+    </div>
+
+    <div class="chip telemetry">
+      <div><span class="dot-live"></span><b id="modeTag">LIVE</b></div>
+      <div>FPS <b id="fpsVal">--</b> · BAT <b id="batVal">--</b></div>
+      <div>P <b id="pitchVal">0°</b> · R <b id="rollVal">0°</b></div>
+    </div>
+  </div>
+
+  <div class="chip nova-status">
+    <div class="hdr">NOVA · RPT HUD</div>
+    <div>코어: <b>TSL + RPT + DB</b></div>
+    <div class="bar"><i id="lumaBar" style="width:52%"></i></div>
+    <div>조도 <b id="lumaVal">--</b> · 핀 <b id="pinCount">0</b></div>
+    <div id="gyroState" style="color:#ffb838">자이로 대기 중</div>
+  </div>
+
+  <div class="chip" id="timerBox">⏱ 00:00.0</div>
+  <div class="chip" id="aiStatus">AI 대기 중</div>
+  <div id="aiAnswer">
+    <div class="ah"><span id="aiModelLabel">온디바이스 AI</span><span class="ax" id="aiClose">✕</span></div>
+    <div id="aiText"></div>
+  </div>
+
+  <div id="horizon"><span></span><span></span></div>
+  <div id="reticle">
+    <div class="ring r1"></div>
+    <div class="ring r2"></div>
+    <div class="ring r3"></div>
+    <div class="cross-h"></div>
+    <div class="cross-v"></div>
+    <div class="center-dot"></div>
+  </div>
+
+  <div id="pinsContainer"></div>
+
+  <div class="dock">
+    <div class="row">
+      <button class="btn on" data-filter="normal">일반</button>
+      <button class="btn" data-filter="nv">야간투시</button>
+      <button class="btn" data-filter="thermal">열화상 느낌</button>
+      <button class="btn" data-filter="ir">IR 강조</button>
+      <button class="btn" id="btnSpatial">공간캐시 OFF</button>
+      <button class="btn" id="btnEdge">윤곽선 OFF</button>
+      <button class="btn" id="btnHand">✋ 손트래킹</button>
+      <button class="btn" id="btnObj">🎯 물체탐지</button>
+      <button class="btn amber" id="btnVlm">🧠 AI 눈</button>
+    </div>
+    <div class="row">
+      <button class="btn" id="btnPin">📌 메모 고정</button>
+      <button class="btn" id="btnTimer">⏱ 타이머</button>
+      <button class="btn" id="btnSpeak">🔊 브리핑</button>
+      <button class="btn" id="btnSnap">📸 캡처</button>
+      <button class="btn" id="btnVR">🥽 VR 분할</button>
+      <button class="btn" id="btnReset">🧭 영점</button>
+      <button class="btn" id="btnCamFlip">🔄 카메라</button>
+    </div>
+  </div>
+</div>
+
+<div id="boot">
+  <div class="boot-orb"><span>NOVA</span></div>
+  <h1>JARVIS AR HUD</h1>
+  <p>앱 설치 0개 · 보안 경고 0개.<br>카메라 + 자이로 + 공간캐시 + 공중 메모 핀 + 야간/IR 필터까지 한 파일에 담았어요.</p>
+  <button id="startBtn">HUD 시스템 가동</button>
+  <div id="bootMsg"></div>
+</div>
+
+<div id="pinModal">
+  <div class="modal-box">
+    <h3>현재 시선 위치에 메모 고정</h3>
+    <input id="pinInput" type="text" maxlength="40" placeholder="예: 공구구 밥 주기 / 쏘암 전원" />
+    <div class="modal-actions">
+      <button class="btn" id="pinCancel">취소</button>
+      <button class="btn on" id="pinSave">고정</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const stage = $('stage');
+  const cam = $('cam');
+  const spatialCanvas = $('spatialCanvas');
+  const sctx = spatialCanvas.getContext('2d');
+  const fxCanvas = $('fxCanvas');
+  const fctx = fxCanvas.getContext('2d');
+  const aiCanvas = $('aiCanvas');
+  const actx = aiCanvas.getContext('2d');
+  const pinchCursor = $('pinchCursor');
+  const rightEye = $('rightEyeClone');
+  const vrLeft = $('vrLeft');
+  const vlctx = vrLeft.getContext('2d');
+  const vrRight = $('vrRight');
+  const vrctx = vrRight.getContext('2d');
+  let vrIpd = 0;      // px offset per eye
+  let vrScale = 0.90; // 0.65 ~ 1.00 lens fit
+
+  // Offscreen sampling canvas
+  const samp = document.createElement('canvas');
+  samp.width = 160; samp.height = 120;
+  const sampCtx = samp.getContext('2d', { willReadFrequently: true });
+
+  let stream = null;
+  let facingMode = 'environment';
+  let spatialOn = false;
+  let edgeOn = false;
+  let vrOn = false;
+  let currentFilter = 'normal';
+
+  // Gyro state
+  let yaw = 0, pitch = 0, roll = 0;
+  let zeroYaw = 0, zeroPitch = 0;
+  let gyroActive = false;
+
+  // Spatial pins [{id, text, yaw, pitch}]
+  let pins = [];
+  let pinSeq = 1;
+
+  // Timer state
+  let timerRunning = false;
+  let timerStart = 0;
+  let timerElapsed = 0;
+
+  // FPS & Brightness
+  let frames = 0, lastFpsTime = performance.now(), fps = 0;
+
+  function toast(msg) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(t._id);
+    t._id = setTimeout(() => t.classList.remove('show'), 1800);
+  }
+
+  function resize() {
+    const w = window.innerWidth, h = window.innerHeight;
+    spatialCanvas.width = w; spatialCanvas.height = h;
+    fxCanvas.width = w; fxCanvas.height = h;
+    aiCanvas.width = w; aiCanvas.height = h;
+    const eyeW = Math.max(320, Math.floor(w / 2));
+    vrLeft.width = eyeW; vrLeft.height = h;
+    vrRight.width = eyeW; vrRight.height = h;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // Clock
+  const days = ['SUN','MON','TUE','WED','THU','FRI','SAT'];
+  function updateClock() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    $('clock').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    $('dateStr').textContent = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${days[d.getDay()]}`;
+    if (timerRunning) {
+      const ms = timerElapsed + (performance.now() - timerStart);
+      const sec = Math.floor(ms / 1000);
+      const tenths = Math.floor((ms % 1000) / 100);
+      $('timerBox').textContent = `⏱ ${pad(Math.floor(sec/60))}:${pad(sec%60)}.${tenths}`;
+    }
+  }
+  setInterval(updateClock, 100);
+  updateClock();
+
+  // Battery API
+  if (navigator.getBattery) {
+    navigator.getBattery().then(b => {
+      const upd = () => $('batVal').textContent = `${Math.round(b.level * 100)}%`;
+      upd();
+      b.addEventListener('levelchange', upd);
+    }).catch(() => {});
+  }
+
+  // Camera start
+  async function startCamera() {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      cam.srcObject = stream;
+      await cam.play();
+      cam.classList.add('active');
+      return true;
+    } catch (e) {
+      $('bootMsg').textContent = '카메라 권한이 거부되었거나 HTTPS가 아닙니다 (자이로 모드로 계속 동작해요).';
+      return false;
+    }
+  }
+
+  // Gyro permission (iOS 13+ requires user gesture)
+  async function startGyro() {
+    const onOrient = e => {
+      if (e.alpha == null && e.beta == null) return;
+      gyroActive = true;
+      yaw = e.alpha || 0;
+      pitch = (e.beta || 0) - 90; // holding upright ~ 0 deg
+      roll = e.gamma || 0;
+      $('gyroState').textContent = '자이로 연결됨';
+      $('gyroState').style.color = '#42ff9b';
+    };
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        const res = await DeviceOrientationEvent.requestPermission();
+        if (res === 'granted') {
+          window.addEventListener('deviceorientation', onOrient, true);
+        } else {
+          $('gyroState').textContent = '자이로 권한 없음';
+        }
+      } else {
+        window.addEventListener('deviceorientation', onOrient, true);
+      }
+    } catch (e) {
+      $('gyroState').textContent = '자이로 미지원';
+    }
+  }
+
+  // Angle diff helper (-180..180)
+  function angleDiff(a, b) {
+    let d = (a - b) % 360;
+    if (d > 180) d -= 360;
+    if (d < -180) d += 360;
+    return d;
+  }
+
+  function headingDir(deg) {
+    const dirs = ['N','NE','E','SE','S','SW','W','NW'];
+    const norm = ((Math.round(deg) % 360) + 360) % 360;
+    return { norm, dir: dirs[Math.round(norm / 45) % 8] };
+  }
+
+  // Render pins anchored in space
+  function renderPins() {
+    const cont = $('pinsContainer');
+    const w = vrOn ? window.innerWidth / 2 : window.innerWidth;
+    const h = window.innerHeight;
+    for (const p of pins) {
+      let el = cont.querySelector(`[data-pin="${p.id}"]`);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'pin';
+        el.dataset.pin = p.id;
+        el.innerHTML = `<div class="pin-hd"><span>PIN #${p.id}</span><span class="pin-del">✕</span></div><div class="pin-tx"></div>`;
+        el.querySelector('.pin-tx').textContent = p.text;
+        el.querySelector('.pin-del').addEventListener('click', () => {
+          pins = pins.filter(x => x.id !== p.id);
+          el.remove();
+          $('pinCount').textContent = pins.length;
+        });
+        cont.appendChild(el);
+      }
+      const dxDeg = angleDiff(p.yaw, yaw);
+      const dyDeg = angleDiff(p.pitch, pitch);
+      const px = w / 2 - dxDeg * 7.2;
+      const py = h / 2 - dyDeg * 7.2;
+      if (Math.abs(dxDeg) > 65 || Math.abs(dyDeg) > 55) {
+        el.style.display = 'none';
+      } else {
+        el.style.display = 'block';
+        el.style.left = `${px}px`;
+        el.style.top = `${py}px`;
+      }
+    }
+    $('pinCount').textContent = pins.length;
+  }
+
+  // Spatial cache: keep slightly faded past-frame halo around edges while center stays razor-sharp live
+  function renderSpatialCache() {
+    const w = spatialCanvas.width, h = spatialCanvas.height;
+    if (!spatialOn || !cam.videoWidth) {
+      sctx.clearRect(0, 0, w, h);
+      return;
+    }
+    // Fade previous cache slowly so moved peripheral frames persist!
+    sctx.fillStyle = 'rgba(0, 8, 16, 0.04)';
+    sctx.fillRect(0, 0, w, h);
+    sctx.save();
+    sctx.globalAlpha = 0.52;
+    sctx.drawImage(cam, 0, 0, w, h);
+    sctx.restore();
+
+    // Punch a live clear window in the center where real-time video shows directly
+    const r = Math.min(w, h) * 0.28;
+    sctx.save();
+    sctx.globalCompositeOperation = 'destination-out';
+    const grad = sctx.createRadialGradient(w/2, h/2, r * 0.55, w/2, h/2, r * 1.15);
+    grad.addColorStop(0, 'rgba(0,0,0,1)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    sctx.fillStyle = grad;
+    sctx.beginPath();
+    sctx.arc(w/2, h/2, r * 1.15, 0, Math.PI * 2);
+    sctx.fill();
+    sctx.restore();
+  }
+
+  // Edge contour + brightness analysis
+  let lastEdgeRun = 0;
+  function renderEdgeAndLuma(now) {
+    if (!cam.videoWidth || now - lastEdgeRun < 66) return; // ~15Hz sampling keeps phone super cool
+    lastEdgeRun = now;
+    const sw = samp.width, sh = samp.height;
+    sampCtx.drawImage(cam, 0, 0, sw, sh);
+    const img = sampCtx.getImageData(0, 0, sw, sh).data;
+
+    let sum = 0;
+    for (let i = 0; i < img.length; i += 16) {
+      sum += img[i] * 0.299 + img[i+1] * 0.587 + img[i+2] * 0.114;
+    }
+    const avg = Math.round(sum / (img.length / 16));
+    $('lumaVal').textContent = avg;
+    $('lumaBar').style.width = `${Math.min(100, Math.round(avg / 2.55))}%`;
+
+    const w = fxCanvas.width, h = fxCanvas.height;
+    fctx.clearRect(0, 0, w, h);
+    if (!edgeOn) return;
+
+    const scaleX = w / sw, scaleY = h / sh;
+    fctx.fillStyle = 'rgba(56, 242, 255, 0.72)';
+    for (let y = 1; y < sh - 1; y += 2) {
+      for (let x = 1; x < sw - 1; x += 2) {
+        const idx = (y * sw + x) * 4;
+        const idxR = (y * sw + x + 1) * 4;
+        const idxD = ((y + 1) * sw + x) * 4;
+        const gx = Math.abs((img[idx] - img[idxR]) + (img[idx+1] - img[idxR+1]));
+        const gy = Math.abs((img[idx] - img[idxD]) + (img[idx+1] - img[idxD+1]));
+        if (gx + gy > 68) {
+          fctx.fillRect(x * scaleX, y * scaleY, Math.max(2, scaleX), Math.max(2, scaleY));
+        }
+      }
+    }
+  }
+
+  // Main animation loop
+  function loop(now) {
+    frames++;
+    if (now - lastFpsTime >= 600) {
+      fps = Math.round((frames * 1000) / (now - lastFpsTime));
+      $('fpsVal').textContent = fps;
+      frames = 0; lastFpsTime = now;
+    }
+
+    const relYaw = angleDiff(yaw, zeroYaw);
+    const relPitch = angleDiff(pitch, zeroPitch);
+    const hd = headingDir(yaw);
+    $('compassVal').textContent = `HDG ${String(hd.norm).padStart(3,'0')}° ${hd.dir}`;
+    $('pitchVal').textContent = `${Math.round(relPitch)}°`;
+    $('rollVal').textContent = `${Math.round(roll)}°`;
+
+    // Subtle parallax on reticle & horizon
+    const ox = Math.max(-28, Math.min(28, -relYaw * 0.45));
+    const oy = Math.max(-28, Math.min(28, -relPitch * 0.55));
+    $('reticle').style.transform = `translate(calc(-50% + ${ox}px), calc(-50% + ${oy}px))`;
+    $('horizon').style.transform = `translateY(${Math.max(-90, Math.min(90, relPitch * 2.2))}px) rotate(${Math.max(-35, Math.min(35, -roll))}deg)`;
+
+    renderSpatialCache();
+    renderEdgeAndLuma(now);
+    renderPins();
+
+    // AI overlays (Hand landmarks + Object detection boxes)
+    if (aiOnAny()) {
+      runAiFrame(now);
+    } else {
+      actx.clearRect(0, 0, aiCanvas.width, aiCanvas.height);
+      pinchCursor.style.display = 'none';
+    }
+
+    // Full stereo VR eye rendering (camera + filter + spatial cache + edge + reticle + telemetry + pins!)
+    if (vrOn) {
+      renderVrEye(vlctx, vrLeft.width, vrLeft.height, -1, relYaw, relPitch, roll, hd);
+      renderVrEye(vrctx, vrRight.width, vrRight.height, 1, relYaw, relPitch, roll, hd);
+    }
+
+    requestAnimationFrame(loop);
+  }
+
+  function cssFilterForMode() {
+    if (currentFilter === 'nv') return 'brightness(1.35) contrast(1.6) grayscale(1) sepia(1) hue-rotate(85deg) saturate(3.2)';
+    if (currentFilter === 'thermal') return 'contrast(1.85) brightness(1.05) sepia(1) hue-rotate(-32deg) saturate(4.5)';
+    if (currentFilter === 'ir') return 'brightness(1.4) contrast(2.1) saturate(2.5) hue-rotate(250deg)';
+    return 'contrast(1.06) saturate(1.08)';
+  }
+
+  function renderVrEye(ctx, w, h, side, relYaw, relPitch, rollVal, hd) {
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, w, h);
+
+    const drawW = w * vrScale;
+    const drawH = h * vrScale;
+    const shiftX = side * vrIpd;
+    const cx = w / 2 + shiftX;
+    const cy = h / 2;
+    const left = cx - drawW / 2;
+    const top = cy - drawH / 2;
+
+    ctx.save();
+    // Rounded lens mask
+    ctx.beginPath();
+    ctx.roundRect ? ctx.roundRect(left, top, drawW, drawH, 26) : ctx.rect(left, top, drawW, drawH);
+    ctx.clip();
+
+    // Camera feed + active filter
+    if (cam.videoWidth) {
+      ctx.save();
+      ctx.filter = cssFilterForMode();
+      // Cover-crop camera aspect ratio into eye viewport
+      const vRatio = cam.videoWidth / cam.videoHeight;
+      const eRatio = drawW / drawH;
+      let sx = 0, sy = 0, sw = cam.videoWidth, sh = cam.videoHeight;
+      if (vRatio > eRatio) { sw = cam.videoHeight * eRatio; sx = (cam.videoWidth - sw) / 2; }
+      else { sh = cam.videoWidth / eRatio; sy = (cam.videoHeight - sh) / 2; }
+      ctx.drawImage(cam, sx, sy, sw, sh, left, top, drawW, drawH);
+      ctx.restore();
+    }
+
+    // Spatial cache halo
+    if (spatialOn && cam.videoWidth) {
+      ctx.save();
+      ctx.globalAlpha = 0.78;
+      ctx.drawImage(spatialCanvas, left, top, drawW, drawH);
+      ctx.restore();
+    }
+
+    // Edge contour
+    if (edgeOn) {
+      ctx.drawImage(fxCanvas, left, top, drawW, drawH);
+    }
+
+    // Stereo slight depth parallax (HUD floats slightly in front of real world!)
+    const hudShift = -side * 6;
+    const hx = cx + hudShift + Math.max(-22, Math.min(22, -relYaw * 0.45));
+    const hy = cy + Math.max(-22, Math.min(22, -relPitch * 0.55));
+
+    // Arc reticle
+    const rOuter = Math.min(drawW, drawH) * 0.22;
+    ctx.strokeStyle = 'rgba(56,242,255,0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(hx, hy, rOuter, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,184,56,0.8)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(hx, hy, rOuter * 0.55, 0.4, 2.2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(hx, hy, rOuter * 0.55, 3.54, 5.34); ctx.stroke();
+    // Crosshair
+    ctx.strokeStyle = 'rgba(56,242,255,0.9)';
+    ctx.beginPath(); ctx.moveTo(hx - 12, hy); ctx.lineTo(hx + 12, hy); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(hx, hy - 12); ctx.lineTo(hx, hy + 12); ctx.stroke();
+
+    // Horizon line
+    ctx.save();
+    ctx.translate(cx + hudShift, cy + Math.max(-60, Math.min(60, relPitch * 1.8)));
+    ctx.rotate(Math.max(-35, Math.min(35, -rollVal)) * Math.PI / 180);
+    ctx.strokeStyle = 'rgba(56,242,255,0.6)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(-78, 0); ctx.lineTo(-28, 0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(28, 0); ctx.lineTo(78, 0); ctx.stroke();
+    ctx.restore();
+
+    // Top telemetry text (clock + heading + FPS)
+    ctx.font = 'bold 13px -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#38f2ff';
+    ctx.fillText(`HDG ${String(hd.norm).padStart(3,'0')}° ${hd.dir}  ·  ${$('clock').textContent}`, cx + hudShift, top + 24);
+    ctx.font = '11px -apple-system, sans-serif';
+    ctx.fillStyle = '#bdf7ff';
+    ctx.fillText(`FPS ${fps} · ${$('modeTag').textContent} · P ${Math.round(relPitch)}°`, cx + hudShift, top + 42);
+
+    // Spatial pinned notes inside VR eyes
+    for (const p of pins) {
+      const dxDeg = angleDiff(p.yaw, yaw);
+      const dyDeg = angleDiff(p.pitch, pitch);
+      if (Math.abs(dxDeg) > 65 || Math.abs(dyDeg) > 55) continue;
+      const px = cx + hudShift - dxDeg * 5.2;
+      const py = cy - dyDeg * 5.2;
+      ctx.fillStyle = 'rgba(4,24,42,0.82)';
+      ctx.strokeStyle = '#38f2ff';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(px - 62, py - 18, 124, 34);
+      ctx.strokeRect(px - 62, py - 18, 124, 34);
+      ctx.fillStyle = '#ffb838';
+      ctx.font = 'bold 9px -apple-system, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`PIN #${p.id}`, px - 54, py - 5);
+      ctx.fillStyle = '#eaffff';
+      ctx.font = '11px -apple-system, sans-serif';
+      ctx.fillText(p.text.slice(0, 12), px - 54, py + 10);
+    }
+
+    ctx.restore();
+  }
+
+  // Boot button
+  $('startBtn').addEventListener('click', async () => {
+    $('bootMsg').textContent = '센서 연결 중...';
+    await startGyro();
+    await startCamera();
+    zeroYaw = yaw; zeroPitch = pitch;
+    $('boot').classList.add('hide');
+    requestAnimationFrame(loop);
+    toast('NOVA JARVIS HUD 가동!');
+  });
+
+  // Filter buttons
+  document.querySelectorAll('[data-filter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-filter]').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      currentFilter = btn.dataset.filter;
+      stage.className = `f-${currentFilter}`;
+      $('modeTag').textContent = btn.textContent;
+      toast(`${btn.textContent} 모드`);
+    });
+  });
+
+  // Spatial cache toggle
+  $('btnSpatial').addEventListener('click', () => {
+    spatialOn = !spatialOn;
+    spatialCanvas.classList.toggle('on', spatialOn);
+    $('btnSpatial').classList.toggle('on', spatialOn);
+    $('btnSpatial').textContent = spatialOn ? '공간캐시 ON' : '공간캐시 OFF';
+    toast(spatialOn ? '가운데 실시간 + 주변 공간캐시 ON!' : '공간캐시 OFF');
+  });
+
+  // Edge contour toggle
+  $('btnEdge').addEventListener('click', () => {
+    edgeOn = !edgeOn;
+    $('btnEdge').classList.toggle('on', edgeOn);
+    $('btnEdge').textContent = edgeOn ? '윤곽선 ON' : '윤곽선 OFF';
+    toast(edgeOn ? '윤곽선 스캔 ON!' : '윤곽선 OFF');
+  });
+
+  // Pin modal
+  $('btnPin').addEventListener('click', () => {
+    $('pinInput').value = '';
+    $('pinModal').classList.add('open');
+    setTimeout(() => $('pinInput').focus(), 80);
+  });
+  $('pinCancel').addEventListener('click', () => $('pinModal').classList.remove('open'));
+  $('pinSave').addEventListener('click', () => {
+    const text = $('pinInput').value.trim();
+    if (!text) return $('pinModal').classList.remove('open');
+    pins.push({ id: pinSeq++, text, yaw, pitch });
+    $('pinModal').classList.remove('open');
+    toast('시선 위치에 메모 고정!');
+  });
+
+  // Timer toggle
+  $('btnTimer').addEventListener('click', () => {
+    const box = $('timerBox');
+    if (!timerRunning && timerElapsed === 0) {
+      timerRunning = true; timerStart = performance.now();
+      box.style.display = 'block';
+      $('btnTimer').classList.add('on');
+      toast('타이머 시작!');
+    } else if (timerRunning) {
+      timerRunning = false;
+      timerElapsed += performance.now() - timerStart;
+      $('btnTimer').classList.remove('on');
+      toast('타이머 일시정지');
+    } else {
+      timerElapsed = 0;
+      box.style.display = 'none';
+      toast('타이머 초기화');
+    }
+  });
+
+  // Voice briefing (Web Speech API)
+  $('btnSpeak').addEventListener('click', () => {
+    if (!('speechSynthesis' in window)) return toast('음성 미지원 브라우저');
+    const d = new Date();
+    const msg = `현재 시각 ${d.getHours()}시 ${d.getMinutes()}분. 노바 자비스 허드 정상 가동 중. 고정된 메모는 ${pins.length}개입니다.`;
+    const u = new SpeechSynthesisUtterance(msg);
+    u.lang = 'ko-KR'; u.rate = 1.05;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+    toast('음성 브리핑 출력!');
+  });
+
+  // Snapshot download
+  $('btnSnap').addEventListener('click', () => {
+    if (!cam.videoWidth) return toast('카메라가 켜져 있어야 해요');
+    const out = document.createElement('canvas');
+    out.width = cam.videoWidth; out.height = cam.videoHeight;
+    const octx = out.getContext('2d');
+    octx.drawImage(cam, 0, 0, out.width, out.height);
+    if (edgeOn) octx.drawImage(fxCanvas, 0, 0, out.width, out.height);
+    const a = document.createElement('a');
+    a.href = out.toDataURL('image/png');
+    a.download = `nova-hud-${Date.now()}.png`;
+    a.click();
+    toast('HUD 캡처 저장!');
+  });
+
+  // VR SBS toggle + stereo controls
+  const filterOrder = ['normal','nv','thermal','ir'];
+  $('btnVR').addEventListener('click', () => {
+    vrOn = !vrOn;
+    document.body.classList.toggle('vr-sbs', vrOn);
+    $('btnVR').classList.toggle('on', vrOn);
+    toast(vrOn ? '진짜 양안 VR 모드 ON! 폰 가로로 돌리세요' : '일반 화면 복귀');
+  });
+  $('vrExitBtn').addEventListener('click', () => {
+    vrOn = false;
+    document.body.classList.remove('vr-sbs');
+    $('btnVR').classList.remove('on');
+    toast('일반 화면 복귀');
+  });
+  $('vrIpd').addEventListener('input', e => { vrIpd = Number(e.target.value); });
+  $('vrScale').addEventListener('input', e => { vrScale = Number(e.target.value) / 100; });
+  $('vrFilterBtn').addEventListener('click', () => {
+    const idx = (filterOrder.indexOf(currentFilter) + 1) % filterOrder.length;
+    const next = filterOrder[idx];
+    document.querySelector(`[data-filter="${next}"]`)?.click();
+  });
+  $('vrSpatialBtn').addEventListener('click', () => $('btnSpatial').click());
+  $('vrZeroBtn').addEventListener('click', () => $('btnReset').click());
+
+  // Reset zero point
+  $('btnReset').addEventListener('click', () => {
+    zeroYaw = yaw; zeroPitch = pitch;
+    toast('자이로 영점 재설정 완료!');
+  });
+
+  // Flip camera
+  $('btnCamFlip').addEventListener('click', async () => {
+    facingMode = facingMode === 'environment' ? 'user' : 'environment';
+    await startCamera();
+    toast(facingMode === 'environment' ? '후면 카메라' : '전면 카메라');
+  });
+
+  // =========================================================
+  // ON-DEVICE AI SUITE (MediaPipe Hands + EfficientDet + VLM)
+  // =========================================================
+  let handOn = false, objOn = false;
+  let handLandmarker = null, objDetector = null, visionModule = null;
+  let lastAiTime = 0;
+  let wasPinching = false;
+  let vlmBusy = false;
+
+  const HAND_CONNECTIONS = [
+    [0,1],[1,2],[2,3],[3,4],
+    [0,5],[5,6],[6,7],[7,8],
+    [5,9],[9,10],[10,11],[11,12],
+    [9,13],[13,14],[14,15],[15,16],
+    [13,17],[17,18],[18,19],[19,20],[0,17]
+  ];
+
+  function aiOnAny() { return handOn || objOn; }
+
+  function setAiStatus(msg, show = true) {
+    const el = $('aiStatus');
+    el.textContent = msg;
+    el.classList.toggle('on', show);
+  }
+
+  async function ensureVision() {
+    if (visionModule) return visionModule;
+    setAiStatus('MediaPipe 엔진 로딩 중...');
+    visionModule = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs');
+    return visionModule;
+  }
+
+  async function toggleHand() {
+    if (!handOn) {
+      try {
+        if (!handLandmarker) {
+          const { FilesetResolver, HandLandmarker } = await ensureVision();
+          setAiStatus('손 트래킹 AI 모델 로드 중...');
+          const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm');
+          handLandmarker = await HandLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+              delegate: 'GPU'
+            },
+            runningMode: 'VIDEO',
+            numHands: 2
+          });
+        }
+        handOn = true;
+        $('btnHand').classList.add('on');
+        setAiStatus('✋ 손 21관절 + 핀치 ON');
+        toast('온디바이스 손 트래킹 ON!');
+      } catch (e) {
+        setAiStatus('손 AI 로드 실패 (인터넷/HTTPS 확인)');
+        toast('손 트래킹 로드 실패');
+      }
+    } else {
+      handOn = false;
+      $('btnHand').classList.remove('on');
+      pinchCursor.style.display = 'none';
+      setAiStatus(objOn ? '🎯 물체 탐지 ON' : '', objOn);
+    }
+  }
+
+  async function toggleObj() {
+    if (!objOn) {
+      try {
+        if (!objDetector) {
+          const { FilesetResolver, ObjectDetector } = await ensureVision();
+          setAiStatus('물체 탐지 AI 모델 로드 중...');
+          const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm');
+          objDetector = await ObjectDetector.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
+              delegate: 'GPU'
+            },
+            runningMode: 'VIDEO',
+            scoreThreshold: 0.35,
+            maxResults: 6
+          });
+        }
+        objOn = true;
+        $('btnObj').classList.add('on');
+        setAiStatus(handOn ? '✋ 손 + 🎯 물체 ON' : '🎯 물체 탐지 ON');
+        toast('실시간 물체 탐지 ON!');
+      } catch (e) {
+        setAiStatus('물체 AI 로드 실패 (인터넷/HTTPS 확인)');
+        toast('물체 탐지 로드 실패');
+      }
+    } else {
+      objOn = false;
+      $('btnObj').classList.remove('on');
+      setAiStatus(handOn ? '✋ 손트래킹 ON' : '', handOn);
+    }
+  }
+
+  function runAiFrame(now) {
+    if (!cam.videoWidth || now - lastAiTime < 65) return; // ~15Hz keeps phone cool
+    lastAiTime = now;
+    const w = aiCanvas.width, h = aiCanvas.height;
+    actx.clearRect(0, 0, w, h);
+
+    // Object Detection boxes
+    if (objOn && objDetector) {
+      try {
+        const res = objDetector.detectForVideo(cam, now);
+        const sx = w / cam.videoWidth, sy = h / cam.videoHeight;
+        for (const d of (res.detections || [])) {
+          const b = d.boundingBox;
+          const cat = d.categories?.[0];
+          const label = cat ? `${cat.categoryName} ${Math.round(cat.score * 100)}%` : 'object';
+          const x = b.originX * sx, y = b.originY * sy, bw = b.width * sx, bh = b.height * sy;
+          actx.strokeStyle = '#42ff9b';
+          actx.lineWidth = 2;
+          actx.strokeRect(x, y, bw, bh);
+          actx.fillStyle = 'rgba(2, 24, 20, 0.78)';
+          const tw = actx.measureText(label).width + 10;
+          actx.fillRect(x, Math.max(0, y - 20), Math.max(60, tw), 18);
+          actx.fillStyle = '#42ff9b';
+          actx.font = 'bold 11px -apple-system, sans-serif';
+          actx.fillText(label, x + 5, Math.max(12, y - 7));
+        }
+      } catch (e) {}
+    }
+
+    // Hand Landmarks + Pinch Click
+    if (handOn && handLandmarker) {
+      try {
+        const res = handLandmarker.detectForVideo(cam, now);
+        const hands = res.landmarks || [];
+        if (hands.length === 0) {
+          pinchCursor.style.display = 'none';
+          wasPinching = false;
+        }
+        for (const lm of hands) {
+          actx.strokeStyle = 'rgba(56,242,255,0.9)';
+          actx.lineWidth = 2;
+          for (const [a, b] of HAND_CONNECTIONS) {
+            actx.beginPath();
+            actx.moveTo(lm[a].x * w, lm[a].y * h);
+            actx.lineTo(lm[b].x * w, lm[b].y * h);
+            actx.stroke();
+          }
+          for (let i = 0; i < lm.length; i++) {
+            actx.fillStyle = (i === 4 || i === 8) ? '#ffb838' : '#38f2ff';
+            actx.beginPath();
+            actx.arc(lm[i].x * w, lm[i].y * h, (i === 4 || i === 8) ? 5 : 3, 0, Math.PI * 2);
+            actx.fill();
+          }
+          // Pinch distance between thumb tip (4) and index tip (8)
+          const dx = lm[4].x - lm[8].x, dy = lm[4].y - lm[8].y;
+          const dist = Math.hypot(dx, dy);
+          const cx = ((lm[4].x + lm[8].x) / 2) * window.innerWidth;
+          const cy = ((lm[4].y + lm[8].y) / 2) * window.innerHeight;
+          const pinching = dist < 0.055;
+          pinchCursor.style.display = 'block';
+          pinchCursor.style.left = `${cx}px`;
+          pinchCursor.style.top = `${cy}px`;
+          pinchCursor.classList.toggle('pinch', pinching);
+          if (pinching && !wasPinching) {
+            const target = document.elementFromPoint(cx, cy);
+            if (target && target.closest('button')) {
+              target.closest('button').click();
+            }
+          }
+          wasPinching = pinching;
+        }
+      } catch (e) {}
+    }
+  }
+
+  // On-device Multimodal VLM snapshot analysis — Qwen3-VL-2B-Instruct-ONNX (q4f16 · WebGPU!)
+  let qwenCache = { processor: null, model: null, modelId: null };
+  $('aiClose').addEventListener('click', () => $('aiAnswer').classList.remove('on'));
+  async function runVlmSnapshot() {
+    if (vlmBusy) return;
+    if (!cam.videoWidth) return toast('카메라가 켜져 있어야 해요!');
+    vlmBusy = true;
+    const isMobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
+    const modelId = 'onnx-community/Qwen3-VL-2B-Instruct-ONNX';
+    $('aiModelLabel').textContent = 'Qwen3-VL-2B · q4f16 (WebGPU)';
+    $('aiAnswer').classList.add('on');
+    $('aiText').textContent = qwenCache.model
+      ? '현재 카메라 장면 분석 중...'
+      : 'Qwen3-VL-2B-Instruct 로딩 중... (최초 1회 약 1.3~1.6 GB 다운로드 · 브라우저 캐시 저장됨)';
+
+    try {
+      const snap = document.createElement('canvas');
+      snap.width = 448; snap.height = 448;
+      snap.getContext('2d').drawImage(cam, 0, 0, snap.width, snap.height);
+      const dataUrl = snap.toDataURL('image/jpeg', 0.85);
+
+      const tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.0');
+      tf.env.allowLocalModels = false;
+
+      if (!qwenCache.model) {
+        qwenCache.processor = await tf.AutoProcessor.from_pretrained(modelId);
+        const VLMClass = tf.Qwen3VLForConditionalGeneration || tf.Qwen2VLForConditionalGeneration;
+        const targetId = tf.Qwen3VLForConditionalGeneration ? modelId : 'onnx-community/Qwen2-VL-2B-Instruct';
+        qwenCache.modelId = targetId;
+        $('aiModelLabel').textContent = targetId.includes('Qwen3') ? 'Qwen3-VL-2B · q4f16' : 'Qwen2-VL-2B · WebGPU';
+        qwenCache.model = await VLMClass.from_pretrained(targetId, {
+          device: navigator.gpu ? 'webgpu' : 'wasm',
+          dtype: {
+            embed_tokens: 'fp16',
+            vision_encoder: 'fp16',
+            decoder_model_merged: 'q4f16'
+          }
+        });
+      }
+
+      const image = await tf.RawImage.read(dataUrl);
+      const conversation = [{
+        role: 'user',
+        content: [
+          { type: 'image' },
+          { type: 'text', text: '이 사진에 무엇이 보이는지 한국어로 짧고 정확하게 설명해 줘.' }
+        ]
+      }];
+      const text = qwenCache.processor.apply_chat_template(conversation, { add_generation_prompt: true });
+      const inputs = await qwenCache.processor(text, image);
+      $('aiText').textContent = '생각하는 중...';
+      const outputs = await qwenCache.model.generate({ ...inputs, max_new_tokens: 96 });
+      const decoded = qwenCache.processor.batch_decode(
+        outputs.slice(null, [inputs.input_ids.dims.at(-1), null]),
+        { skip_special_tokens: true }
+      );
+      $('aiText').textContent = decoded?.[0]?.trim() || '장면을 설명하지 못했어요.';
+    } catch (e) {
+      $('aiText').textContent =
+        `Qwen VL 로드 실패: ${e?.message || e}\n\n` +
+        (isMobile
+          ? '※ iPhone 17 Safari 메모리 상한에 걸렸거나 WebGPU가 꺼져 있을 수 있어요. (설정 → 앱 → Safari → 고급 → 기능 플래그 → WebGPU 확인!)'
+          : '※ Chrome/Edge 최신 버전에서 WebGPU를 켜 주세요.');
+    } finally {
+      vlmBusy = false;
+    }
+  }
+
+  $('btnHand').addEventListener('click', toggleHand);
+  $('btnObj').addEventListener('click', toggleObj);
+  $('btnVlm').addEventListener('click', runVlmSnapshot);
+})();
+</script>
+</body>
+</html>
